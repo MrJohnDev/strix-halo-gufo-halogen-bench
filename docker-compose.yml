@@ -89,7 +89,7 @@ services:
     image: ghcr.io/gufo-org/toolboxes/gufo-runtime:0.39.0
     platform: linux/amd64
     ports:
-      - "127.0.0.1:${API_PORT:-18080}:18080"
+      - "0.0.0.0:${API_PORT:-18080}:18080"
     volumes:
       - type: bind
         source: "${MODELS_DIR:?Set MODELS_DIR}"
