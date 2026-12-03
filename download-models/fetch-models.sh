@@ -13,6 +13,15 @@ if [ ! -d "$TARGET_DIR" ]; then
     exit 1
 fi
 HOME="${HOME:-/tmp}"
+# Regional reachability of the Xet transfer CDN (transfer.xethub.hf.co) is
+# uneven; default to the regular HTTPS CDN. Override with HF_HUB_DISABLE_XET=0
+# where it is reachable. Explicit timeouts make stalled connections fail with
+# a message instead of hanging silently before any progress is shown.
+HF_HUB_DISABLE_XET="${HF_HUB_DISABLE_XET:-1}"
+HF_HUB_DOWNLOAD_TIMEOUT="${HF_HUB_DOWNLOAD_TIMEOUT:-30}"
+HF_HUB_ETAG_TIMEOUT="${HF_HUB_ETAG_TIMEOUT:-30}"
+export HF_HUB_DISABLE_XET HF_HUB_DOWNLOAD_TIMEOUT HF_HUB_ETAG_TIMEOUT
+echo "fetching ${HF_REPO}@${HF_REVISION}: ${HF_INCLUDE} -> ${TARGET_DIR}"
 # set -f keeps * in HF_INCLUDE literal for hf instead of globbing the CWD.
 set -f
 # One invocation per pattern: huggingface_hub 2.x misreads glob patterns when
