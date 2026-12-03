@@ -47,12 +47,15 @@ profile now uses the official `ghcr.io/gufo-org/toolboxes` runtime image; the
 
 ## Files
 
-- `docker-compose.yml`: three services, selectable by profile (`gufo`,
-  `gufo-build`, `halogen`).
+- `docker-compose.yml`: services selectable by profile (`gufo`,
+  `gufo-build`, `halogen`, plus the one-shot `download` profile).
 - `example.env`: local paths and numeric device-group IDs.
 - `build-gufo/`: source- and recipe-pinned Gufo build (Dockerfile,
   `openh264.spec` and `build-gufo.sh`, an alternative to
   `docker compose --profile gufo-build build gufo-build`).
+- `download-models/`: one-shot Hugging Face fetcher image (Dockerfile and
+  `fetch-models.sh`) behind the separate `download-gufo` and
+  `download-halogen` profiles.
 - [`tuned/strix-halo-performance/tuned.conf`](tuned/strix-halo-performance/tuned.conf): the host's TuneD profile.
 
 ## Model directories
@@ -94,6 +97,23 @@ hf download peonist-ai/halogen-qwen3.8-flash-next \
   --include 'qwen38-flash-next-mtp.hgn' 'tokenizer/*' \
   --local-dir /srv/models/halogen-models
 ```
+
+The same downloads run inside a container, into the directories `.env`
+mounts, without installing anything on the host. Each tree has its own
+profile:
+
+```bash
+# Gufo GGUF shards and MTP head, into MODELS_DIR:
+docker compose --profile download-gufo up --build
+
+# halogen MTP head and tokenizer, into HALOGEN_MODELS_DIR:
+docker compose --profile download-halogen up --build
+```
+
+Each service fetches the revision pinned above once and exits. Set
+`HF_TOKEN` in `.env` for gated repositories; the repositories pinned
+here are public. Files land with your host user's ownership, and
+re-running resumes partial downloads.
 
 ## Configure and run
 

@@ -2,6 +2,9 @@
 # Select one profile: docker compose --profile gufo up -d        (official Gufo image)
 #                 or docker compose --profile gufo-build up -d   (source-built Gufo)
 #                 or docker compose --profile halogen up -d
+# Model downloads are one-shot, one profile per tree:
+#   docker compose --profile download-gufo up --build
+#   docker compose --profile download-halogen up --build
 name: flash-next-comparison
 
 x-runtime: &runtime
@@ -64,6 +67,15 @@ x-gufo-serve: &gufo-serve
   - /models/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
   - --draft-tokens
   - "4"
+
+# One-shot Hugging Face fetcher shared by the download services: fetches the
+# pinned revisions below into the bind-mounted target directory and exits.
+x-downloader: &downloader
+  user: "${HOST_UID:?Set HOST_UID}:${HOST_GID:?Set HOST_GID}"
+  pull_policy: never
+  build:
+    context: ./download-models
+  image: flash-next-downloader:local
 
 services:
   gufo:
@@ -148,4 +160,43 @@ services:
       HALOGEN_MAX_TOKENS_DEFAULT: "32768"
       HALOGEN_MAX_TOKENS_CAP: "262144"
       HALOGEN_ENGINE_WAIT_S: "900"
+      HOME: /tmp
+
+  download-gufo:
+    <<: *downloader
+    profiles: [download-gufo]
+    # Fills the Gufo GGUF tree (the modes the gufo services mount read-only)
+    # at the revision pinned in the README.
+    volumes:
+      - type: bind
+        source: "${MODELS_DIR:?Set MODELS_DIR}"
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      HF_REPO: unsloth/Qwen3.8-Flash-Next-GGUF
+      HF_REVISION: f5d175de2cf7f720d45d6064019a81fcf056e986
+      HF_INCLUDE: UD-Q4_K_XL/* MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+      HF_TOKEN: ${HF_TOKEN:-}
+      TARGET_DIR: /data
+      HOME: /tmp
+
+  download-halogen:
+    <<: *downloader
+    profiles: [download-halogen]
+    # Fills the halogen mount with the MTP head and tokenizer. The locally
+    # repacked HALOGEN_CHECKPOINT file is not downloadable from a public
+    # repository; place it in the same directory yourself.
+    volumes:
+      - type: bind
+        source: "${HALOGEN_MODELS_DIR:?Set HALOGEN_MODELS_DIR}"
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      HF_REPO: peonist-ai/halogen-qwen3.8-flash-next
+      HF_REVISION: 6bee31c0d22ce405b86f51aec741f08c0be923c8
+      HF_INCLUDE: qwen38-flash-next-mtp.hgn tokenizer/*
+      HF_TOKEN: ${HF_TOKEN:-}
+      TARGET_DIR: /data
       HOME: /tmp
