@@ -79,7 +79,9 @@ revision `f5d175de2cf7f720d45d6064019a81fcf056e986`.
 Set `HALOGEN_MODELS_DIR` to the directory the halogen service mounts at
 `/models`. It must contain the checkpoint whose name `HALOGEN_CHECKPOINT`
 in `docker-compose.yml` points to, the MTP head `qwen38-flash-next-mtp.hgn`,
-and the complete `tokenizer/` directory. The head and tokenizer come from
+the vision tower `qwen38-flash-next-vision.hgn` (which `HALOGEN_VISION_TOWER=1`
+finds beside the checkpoint and uses to accept image input), and the complete
+`tokenizer/` directory. The head, vision tower and tokenizer come from
 [`peonist-ai/halogen-qwen3.8-flash-next`](https://huggingface.co/peonist-ai/halogen-qwen3.8-flash-next/tree/6bee31c0d22ce405b86f51aec741f08c0be923c8),
 revision `6bee31c0d22ce405b86f51aec741f08c0be923c8`; keep `HALOGEN_CHECKPOINT`
 in sync with the checkpoint file you place there.
@@ -94,7 +96,7 @@ hf download unsloth/Qwen3.8-Flash-Next-GGUF \
 
 hf download peonist-ai/halogen-qwen3.8-flash-next \
   --revision 6bee31c0d22ce405b86f51aec741f08c0be923c8 \
-  --include 'qwen38-flash-next-mtp.hgn' 'tokenizer/*' \
+  --include 'qwen38-flash-next-mtp.hgn' 'qwen38-flash-next-vision.hgn' 'tokenizer/*' \
   --local-dir /srv/models/halogen-models
 ```
 
@@ -106,7 +108,7 @@ profile:
 # Gufo GGUF shards and MTP head, into MODELS_DIR:
 docker compose --profile download-gufo up --build
 
-# halogen MTP head and tokenizer, into HALOGEN_MODELS_DIR:
+# halogen MTP head, vision tower and tokenizer, into HALOGEN_MODELS_DIR:
 docker compose --profile download-halogen up --build
 ```
 

@@ -143,6 +143,9 @@ services:
       HALOGEN_CHECKPOINT: /models/qwen3.8-flash-next-ud-q4@k-xl.hgn
       HALOGEN_MTP_HEAD: /models/qwen38-flash-next-mtp.hgn
       HALOGEN_TOKENIZER: /models/tokenizer
+      # Look for the vision tower qwen38-flash-next-vision.hgn beside the
+      # checkpoint; without it the server refuses images with a 400.
+      HALOGEN_VISION_TOWER: "1"
       HALOGEN_MODEL_ID: halogen-qwen3.8-flash-next
       HALOGEN_CTX: "262144"
       HALOGEN_KV_SLOTS: "2"
@@ -184,9 +187,10 @@ services:
   download-halogen:
     <<: *downloader
     profiles: [download-halogen]
-    # Fills the halogen mount with the MTP head and tokenizer. The locally
-    # repacked HALOGEN_CHECKPOINT file is not downloadable from a public
-    # repository; place it in the same directory yourself.
+    # Fills the halogen mount with the MTP head, the vision tower and the
+    # tokenizer. The locally repacked HALOGEN_CHECKPOINT file is not
+    # downloadable from a public repository; place it in the same directory
+    # yourself.
     volumes:
       - type: bind
         source: "${HALOGEN_MODELS_DIR:?Set HALOGEN_MODELS_DIR}"
@@ -196,7 +200,7 @@ services:
     environment:
       HF_REPO: peonist-ai/halogen-qwen3.8-flash-next
       HF_REVISION: 6bee31c0d22ce405b86f51aec741f08c0be923c8
-      HF_INCLUDE: qwen38-flash-next-mtp.hgn tokenizer/*
+      HF_INCLUDE: qwen38-flash-next-mtp.hgn qwen38-flash-next-vision.hgn tokenizer/*
       HF_TOKEN: ${HF_TOKEN:-}
       TARGET_DIR: /data
       HOME: /tmp
