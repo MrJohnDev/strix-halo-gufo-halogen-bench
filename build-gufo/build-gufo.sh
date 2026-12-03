@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rebuild the benchmark's pinned Gufo source with its reviewed ROCm 10.2 recipe.
-# Equivalent to: docker compose --profile gufo build gufo
+# Equivalent to: docker compose --profile gufo-build build gufo-build
 # Works with Docker or Podman; override the choice with CONTAINER_CLI.
 set -Eeuo pipefail
 gufo_commit=ca42c1761cc900cd823961e58d9c02ee9bf86133

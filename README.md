@@ -10,6 +10,7 @@ It selected MTP-4 and an 8K arena. This is a reproducible configuration, not a
 claim of globally optimal tuning. Calibration preceded the final version update.
 
 Upstream projects: [Gufo](https://github.com/gufo-org/gufo) ·
+[Gufo toolboxes](https://github.com/gufo-org/toolboxes) ·
 [Halogen](https://github.com/peonist-ai/halogen-flash-server) ·
 [Strix Halo Toolboxes](https://github.com/kyuz0/amd-strix-halo-toolboxes).
 
@@ -39,16 +40,19 @@ Three configured sessions describes capacity; the final easy test was a single
 request, not three simultaneously full contexts.
 
 These were the latest upstream versions checked at **2026-09-28 02:24 UTC**.
-The pinned references reproduce that point in time. The public Gufo `latest`
-image was older, so Gufo was built from source.
+The pinned references reproduce that point in time. Gufo has since released
+v0.39.0, which is exactly the revision the source build pins, so the `gufo`
+profile now uses the official `ghcr.io/gufo-org/toolboxes` runtime image; the
+`gufo-build` profile keeps the source- and recipe-pinned alternative.
 
 ## Files
 
-- `docker-compose.yml`: both services, selectable by profile.
+- `docker-compose.yml`: three services, selectable by profile (`gufo`,
+  `gufo-build`, `halogen`).
 - `example.env`: local paths and numeric device-group IDs.
 - `build-gufo/`: source- and recipe-pinned Gufo build (Dockerfile,
   `openh264.spec` and `build-gufo.sh`, an alternative to
-  `docker compose --profile gufo build gufo`).
+  `docker compose --profile gufo-build build gufo-build`).
 - [`tuned/strix-halo-performance/tuned.conf`](tuned/strix-halo-performance/tuned.conf): the host's TuneD profile.
 
 ## Model directories
@@ -105,21 +109,26 @@ id -g
 stat -c %g /dev/kfd
 stat -c %g /dev/dri/renderD128
 
-docker compose --profile gufo build gufo   # or: bash build-gufo/build-gufo.sh
+docker compose --profile gufo pull           # official Gufo runtime image
+docker compose --profile gufo-build build gufo-build   # or: bash build-gufo/build-gufo.sh
 docker compose --profile halogen pull
-docker compose --profile gufo --profile halogen config --quiet
+docker compose --profile gufo --profile gufo-build --profile halogen config --quiet
 
-# Start Gufo:
+# Start Gufo (official image):
 docker compose --profile gufo up -d
 curl --fail http://127.0.0.1:18080/ready
 
+# The source-built variant uses its own profile once built:
+docker compose --profile gufo-build up -d
+
 # Switch to Halogen, releasing Gufo's model memory first:
-docker compose --profile gufo --profile halogen down
+docker compose --profile gufo --profile gufo-build --profile halogen down
 docker compose --profile halogen up -d
 curl --fail http://127.0.0.1:18080/health
 ```
 
-Select one engine at a time on this 128 GB host. Readiness succeeds once loading
+Select one engine at a time on this 128 GB host; `gufo`, `gufo-build`, and
+`halogen` all bind the same API port. Readiness succeeds once loading
 finishes; `docker compose logs -f` shows startup. Both profiles use the same
 loopback API port. Stop any existing model server before using these services.
 Both GPU devices belong to group 990 on the tested host, so `group_add` lists
@@ -135,7 +144,7 @@ or through Podman's Docker-compatible socket:
 ```bash
 sudo systemctl enable --now podman.socket
 export DOCKER_HOST=unix:///run/podman/podman.sock
-docker compose --profile gufo build gufo
+docker compose --profile gufo pull
 docker compose --profile gufo up -d
 ```
 
@@ -205,10 +214,15 @@ prefill throughput or thermally steady-state behavior.
 
 ## Image identity
 
-- Gufo source-built image observed locally:
+- Gufo official runtime image (default `gufo` profile):
+  `ghcr.io/gufo-org/toolboxes/gufo-runtime:0.39.0`. Its OCI label
+  `org.gufo.engine.revision` records revision
+  `ca42c1761cc900cd823961e58d9c02ee9bf86133` — the exact commit the source
+  build pins, so both Gufo profiles run the same engine revision.
+- Gufo source-built image observed locally (gufo-build profile):
   `sha256:ca42c1761cc900cd823961e58d9c02ee9bf86133`.
-  This is a local image ID, not a public download. `docker compose --profile gufo
-  build gufo` and `build-gufo/build-gufo.sh` both create the
+  This is a local image ID, not a public download. `docker compose --profile
+  gufo-build build gufo-build` and `build-gufo/build-gufo.sh` both create the
   `gufo-local:ca42c1-rocm102` tag used by Compose. Source and recipe are pinned;
   Fedora/ROCm package resolution at build time can produce a different image digest.
 - The build never contacts `ciscobinary.openh264.org` (Fedora's only openh264

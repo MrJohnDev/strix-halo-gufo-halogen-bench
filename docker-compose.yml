@@ -1,5 +1,6 @@
 # Runtime settings used for the September 28, 2026 single-task comparison.
-# Select one profile: docker compose --profile gufo up -d
+# Select one profile: docker compose --profile gufo up -d        (official Gufo image)
+#                 or docker compose --profile gufo-build up -d   (source-built Gufo)
 #                 or docker compose --profile halogen up -d
 name: flash-next-comparison
 
@@ -27,12 +28,70 @@ x-runtime: &runtime
   restart: unless-stopped
   stop_grace_period: 120s
 
+# Identical serve configuration for both Gufo images, so the profiles only
+# differ in which engine build answers on the API port.
+x-gufo-serve: &gufo-serve
+  - gufo
+  - serve
+  - --host
+  - 0.0.0.0
+  - --port
+  - "18080"
+  - --sessions
+  - "3"
+  - llm
+  - --model
+  - /models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf
+  - --served-model-name
+  - flash-next
+  - --context
+  - "262144"
+  - --max-tokens
+  - "262144"
+  - --think
+  - "on"
+  - --temperature
+  - "1.0"
+  - --top-p
+  - "0.95"
+  - --top-k
+  - "20"
+  - --max-pending
+  - "4"
+  - --speculative
+  - mtp
+  - --mtp-model
+  - /models/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+  - --draft-tokens
+  - "4"
+
 services:
   gufo:
     <<: *runtime
     profiles: [gufo]
+    # Official Gufo runtime image from gufo-org/toolboxes. The 0.39.0 tag is
+    # built from revision ca42c1761cc900cd823961e58d9c02ee9bf86133, the exact
+    # commit the source build pins (OCI label org.gufo.engine.revision).
+    # The image is amd64-only and carries a fixed gufo account, so keep
+    # HOST_UID/HOST_GID at 1000:1000 (rootless Podman: see README).
+    image: ghcr.io/gufo-org/toolboxes/gufo-runtime:0.39.0
+    platform: linux/amd64
+    ports:
+      - "127.0.0.1:${API_PORT:-18080}:18080"
+    volumes:
+      - type: bind
+        source: "${MODELS_DIR:?Set MODELS_DIR}"
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+    command: *gufo-serve
+
+  gufo-build:
+    <<: *runtime
+    profiles: [gufo-build]
     # Local source build, not a publicly pullable image.
-    # Build with: docker compose --profile gufo build gufo
+    # Build with: docker compose --profile gufo-build build gufo-build
     # (or run build-gufo/build-gufo.sh, which produces the same tag).
     image: gufo-local:ca42c1-rocm102
     pull_policy: never
@@ -53,40 +112,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    command:
-      - gufo
-      - serve
-      - --host
-      - 0.0.0.0
-      - --port
-      - "18080"
-      - --sessions
-      - "3"
-      - llm
-      - --model
-      - /models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf
-      - --served-model-name
-      - flash-next
-      - --context
-      - "262144"
-      - --max-tokens
-      - "262144"
-      - --think
-      - "on"
-      - --temperature
-      - "1.0"
-      - --top-p
-      - "0.95"
-      - --top-k
-      - "20"
-      - --max-pending
-      - "4"
-      - --speculative
-      - mtp
-      - --mtp-model
-      - /models/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
-      - --draft-tokens
-      - "4"
+    command: *gufo-serve
 
   halogen:
     <<: *runtime
