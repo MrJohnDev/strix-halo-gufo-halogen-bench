@@ -69,8 +69,9 @@ Qwen3.8-Flash-Next-GGUF/
 │   ├── Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf
 │   ├── Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf
 │   └── Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf
-└── MTP/
-    └── mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+├── MTP/
+│   └── mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+└── mmproj-BF16.gguf
 ```
 
 Source: [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/38bb39ee97821de2c9009abb7e93950eec396e66),
@@ -91,7 +92,7 @@ With the Hugging Face CLI installed, the corresponding downloads are:
 ```bash
 hf download unsloth/Qwen3.8-Flash-Next-GGUF \
   --revision f5d175de2cf7f720d45d6064019a81fcf056e986 \
-  --include 'UD-Q4_K_XL/*' 'MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf' \
+  --include 'mmproj-BF16.gguf' 'MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf' 'UD-Q4_K_XL/*' \
   --local-dir /srv/models/Qwen3.8-Flash-Next-GGUF
 
 hf download peonist-ai/halogen-qwen3.8-flash-next \
@@ -105,7 +106,7 @@ mounts, without installing anything on the host. Each tree has its own
 profile:
 
 ```bash
-# Gufo GGUF shards and MTP head, into MODELS_DIR:
+# Gufo GGUF shards, MTP head and vision sidecar, into MODELS_DIR:
 docker compose --profile download-gufo up --build
 
 # halogen MTP head, vision tower and tokenizer, into HALOGEN_MODELS_DIR:
@@ -116,6 +117,44 @@ Each service fetches the revision pinned above once and exits. Set
 `HF_TOKEN` in `.env` for gated repositories; the repositories pinned
 here are public. Files land with your host user's ownership, and
 re-running resumes partial downloads.
+
+## Images
+
+Both engines read images, and each needs one extra file next to the text
+weights. A model tree downloaded before these entries were added does not
+have it, and Gufo then answers every image with `model does not support image
+input`.
+
+| Engine | Vision file | How the service enables it |
+| --- | --- | --- |
+| Gufo | `mmproj-BF16.gguf`, 908 MB, repository root | `--mmproj /models/mmproj-BF16.gguf`; Gufo otherwise looks for that name beside the first shard and one directory above it |
+| Halogen | `qwen38-flash-next-vision.hgn`, 898 MB | `HALOGEN_VISION_TOWER=1`, which finds the tower beside `HALOGEN_CHECKPOINT` |
+
+The two download profiles fetch them. To check what a running server actually
+loaded, ask it - the list reports the modalities of the model in memory:
+
+```bash
+curl -s http://127.0.0.1:18080/v1/models \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"][0]["architecture"]["input_modalities"])'
+```
+
+`['text']` means the sidecar is missing or unreadable; `['text', 'image']`
+means image parts work. The Gufo profiles also raise `--max-request-bytes`
+from the 8 MiB default to 32 MiB: clients send images as base64 data URLs, and
+the engine's own allowance of 20 MiB of encoded image data per request already
+inflates past 8 MiB, which returns `413`.
+
+What the engines accept, from the [Gufo server guide](https://github.com/gufo-org/gufo/blob/ca42c1761cc900cd823961e58d9c02ee9bf86133/docs/server.md#images):
+PNG, JPEG or WebP, up to 32 megapixels each and 20 MiB plus 15 seconds of
+downloading per request. `image_url` links must be public HTTPS - private and
+loopback addresses are refused, so send data URLs. Arithmetic-coded and
+lossless JPEG are rejected. Image tokens count toward the 262,144-token
+context; `detail: "low"` scales an image to 512 × 512 pixels and uses at most
+256 tokens. The Gufo sidecar adds about 0.9 GiB of resident weights on top of
+the text model.
+
+The September 28 comparison was a text-only request; image paths are not part
+of those measured numbers.
 
 ## Configure and run
 
