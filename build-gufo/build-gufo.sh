@@ -1,19 +1,34 @@
 #!/usr/bin/env bash
-# Rebuild the benchmark's pinned Gufo source with its reviewed ROCm 10 recipe.
+# Rebuild the benchmark's pinned Gufo source with its reviewed ROCm 10.2 recipe.
+# Equivalent to: docker compose --profile gufo build gufo
+# Works with Docker or Podman; override the choice with CONTAINER_CLI.
 set -Eeuo pipefail
-gufo_commit=982bffea86fd5568759a420c4808c5b2123161c8
-toolbox_commit=7d8e3f8a0bae0861c584a6c5d8113bc6eda23575
-recipe_sha256=4373566977a53c6b6b266387539f894b8387f0b213e9474a0ebba88289734441
-scratch_root=${TMPDIR:-/tmp/opencode}
-mkdir -p "$scratch_root"
-directory=$(mktemp -d "$scratch_root/gufo-share-build.XXXXXX")
-trap 'rm -rf "$directory"' EXIT
-curl --fail --location --silent --show-error \
-    "https://raw.githubusercontent.com/kyuz0/amd-strix-halo-toolboxes/$toolbox_commit/toolboxes/Dockerfile.rocm-10.0-gufo" \
-    --output "$directory/Dockerfile"
-printf '%s  %s\n' "$recipe_sha256" "$directory/Dockerfile" | sha256sum --check
-docker build --progress=plain \
+gufo_commit=ca42c1761cc900cd823961e58d9c02ee9bf86133
+image=gufo-local:ca42c1-rocm102
+
+cli=${CONTAINER_CLI:-}
+if [ -z "$cli" ]; then
+    if command -v docker >/dev/null 2>&1; then
+        cli=docker
+    elif command -v podman >/dev/null 2>&1; then
+        cli=podman
+    else
+        echo "Neither docker nor podman found; set CONTAINER_CLI." >&2
+        exit 1
+    fi
+fi
+
+# --progress is Docker-only; Podman prints plain build steps by default.
+# The ${arr[@]+...} guard keeps bash 3.2 happy with an empty array under set -u.
+progress=()
+[ "$cli" = docker ] && progress=(--progress=plain)
+
+# The Dockerfile lives next to this script; use its directory as the build context.
+directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+"$cli" build ${progress[@]+"${progress[@]}"} --platform linux/amd64 \
     --build-arg GUFO_REPOSITORY=https://github.com/gufo-org/gufo.git \
     --build-arg "GUFO_COMMIT=$gufo_commit" \
-    --tag gufo-local:982bffea-rocm10 "$directory"
-docker run --rm --network none gufo-local:982bffea-rocm10 gufo --version
+    --tag "$image" "$directory"
+
+"$cli" run --rm --network none --platform linux/amd64 "$image" gufo --version

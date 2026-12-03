@@ -1,0 +1,201 @@
+# Experimental source-pinned Gufo ROCm 10.2 toolbox for gfx1151.
+ARG GUFO_RUNTIME=gufo-runtime
+ARG GUFO_COMMIT=ca42c1761cc900cd823961e58d9c02ee9bf86133
+FROM registry.fedoraproject.org/fedora:44 AS xrt
+
+# Build the userspace shim and the XRT revision pinned by its submodule.
+ARG XDNA_COMMIT=18e8cede729d7e7602df9b0587e45f12bb924565
+ARG BUILD_JOBS=4
+RUN dnf -y --nodocs --setopt=install_weak_deps=False --setopt=retries=5 install \
+      gcc gcc-c++ cmake ninja-build git-core pkgconf-pkg-config boost-devel \
+      libdrm-devel ocl-icd-devel opencl-headers rapidjson-devel \
+      protobuf-devel protobuf-compiler elfutils-libelf-devel systemd-devel \
+      libcurl-devel openssl-devel libuuid-devel libxcrypt-devel ncurses-devel systemtap-sdt-devel \
+      python3 python3-pyyaml python3-markdown python3-jinja2 pybind11-devel \
+    && dnf clean all && rm -rf /var/cache/dnf/*
+
+WORKDIR /opt/xdna-source
+RUN git init -q \
+    && git fetch --depth=1 https://github.com/amd/xdna-driver.git "$XDNA_COMMIT" \
+    && git checkout --detach FETCH_HEAD \
+    && git submodule update --init --recursive --depth=1 xrt vtd
+RUN cmake -S . -B build -G Ninja \
+         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/xilinx/xrt \
+         -DCMAKE_INSTALL_LIBDIR=lib -DSKIP_KMOD=ON -DXRT_ENABLE_HIP=OFF \
+         -DXRT_ENABLE_USDT=OFF -DXRT_ENABLE_PYXRT=OFF -DXRT_ENABLE_WERROR=OFF \
+         -DXRT_UPSTREAM_DEBIAN=ON \
+    && cmake --build build --target xrt_driver_xdna --parallel "$BUILD_JOBS" \
+    && cmake -DCMAKE_INSTALL_COMPONENT=base-devel -P build/xrt/src/runtime_src/core/include/cmake_install.cmake \
+    && install -d /opt/xilinx/xrt/lib /opt/xilinx/xrt/license \
+    && find build \( -name 'libxrt_coreutil.so*' -o -name 'libxrt_core.so*' -o -name 'libxrt_driver_xdna.so*' \) \
+         -exec cp -a -t /opt/xilinx/xrt/lib/ {} + \
+    && install -m 0644 xrt/LICENSE LICENSE.amdnpu /opt/xilinx/xrt/license/ \
+    && install -m 0644 build/xrt/src/gen/xrt/detail/version-git.h build/xrt/src/gen/xrt/detail/version-slim.h \
+         /opt/xilinx/xrt/include/xrt/detail/
+
+# Compile Gufo's device programs and Linux host dispatch libraries together.
+FROM xrt AS npu-designs
+RUN dnf -y --nodocs --setopt=install_weak_deps=False --setopt=retries=5 install clang python3-pip \
+    && dnf clean all \
+    && cmake --build build --target xclbinutil --parallel "$BUILD_JOBS" \
+    && install -m 0755 build/xrt/src/runtime_src/tools/xclbinutil/xclbinutil /usr/local/bin/
+RUN python3 -m venv /opt/iron && /opt/iron/bin/pip install --no-cache-dir \
+      'https://github.com/Xilinx/mlir-aie/releases/download/v1.4.5/mlir_aie-1.4.5-cp314-cp314-manylinux_2_35_x86_64.whl#sha256=6a6e5c3ad99225c49de84232f2d4e25cdbca696bbe53e6197c82726f1467ba70' \
+      'https://github.com/Xilinx/llvm-aie/releases/download/nightly/llvm_aie-22.0.0.2026120301%2B71b36fc7-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=9e6b28ac2507b189a1a207c0d318e9728d78017fe468f5c8dacbccc033723265' \
+      numpy==2.5.5 ml_dtypes==0.7.0 cloudpickle==3.1.3
+ARG GUFO_REPOSITORY=https://github.com/gufo-org/gufo.git
+ARG GUFO_COMMIT
+WORKDIR /opt/gufo
+RUN git init -q && git fetch --depth=1 "$GUFO_REPOSITORY" "$GUFO_COMMIT" \
+    && git checkout --detach FETCH_HEAD \
+    && cmake -S cmake/npu-designs -B build -G Ninja \
+         -DGUFO_IRON_PYTHON=/opt/iron/bin/python3 -DGUFO_NPU_HOST_CXX=/usr/bin/clang++ \
+         -DCMAKE_INSTALL_PREFIX=/usr/local \
+    && cmake --build build --target npu_designs --parallel 2 \
+    && cmake --install build
+
+# Fedora ships the openh264 rpm only from ciscobinary.openh264.org, which
+# refuses connections from some regions, while libavcodec-free hard-requires
+# libopenh264.so.8. Build that exact soname from the pinned upstream release
+# (the GitHub tag is source-only) and package it as an rpm so the codec
+# dependency resolves without that host.
+FROM registry.fedoraproject.org/fedora:44 AS openh264
+ARG OPENH264_VERSION=2.7.0
+ARG OPENH264_SHA256=5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d
+RUN dnf -y --nodocs --setopt=install_weak_deps=False --setopt=retries=5 \
+      --disablerepo=fedora-cisco-openh264 install \
+      gcc-c++ make nasm rpm-build python3 \
+    && dnf clean all && rm -rf /var/cache/dnf/*
+RUN curl -fsSL --retry 5 \
+      "https://github.com/cisco/openh264/archive/refs/tags/v${OPENH264_VERSION}.tar.gz" \
+      -o "/root/openh264-v${OPENH264_VERSION}.tar.gz" \
+    && echo "${OPENH264_SHA256}  /root/openh264-v${OPENH264_VERSION}.tar.gz" | sha256sum -c
+COPY openh264.spec /root/openh264.spec
+RUN rpmbuild -bb --define '_sourcedir /root' /root/openh264.spec \
+    && cp /root/rpmbuild/RPMS/*/openh264-2*.rpm /root/openh264-local.rpm
+
+FROM registry.fedoraproject.org/fedora:44 AS builder
+
+RUN <<'EOF'
+tee /etc/yum.repos.d/rocm.repo <<REPO
+[amdrocm-stable]
+name=ROCm 10.2.0
+baseurl=https://stable.repo.amd.com/rocm/core/packages/rhel10/x86_64
+enabled=1
+priority=50
+gpgcheck=1
+gpgkey=https://stable.repo.amd.com/rocm/gpg/packages.gpg
+REPO
+EOF
+
+COPY --from=openh264 /root/openh264-local.rpm /tmp/openh264-local.rpm
+RUN dnf -y --nodocs --setopt=install_weak_deps=False --setopt=retries=5 \
+      --disablerepo=fedora-cisco-openh264 install \
+      /tmp/openh264-local.rpm \
+      gcc gcc-c++ cmake ninja-build pkgconf-pkg-config git-core libicu-devel \
+      libcurl-devel openssl-devel libpng-devel libjpeg-turbo-devel libwebp-devel \
+      libsndfile-devel soxr-devel libavformat-free-devel libavcodec-free-devel \
+      libavutil-free-devel libswscale-free-devel cargo rust opus-devel libuuid-devel \
+      amdrocm-core-devel10.2-gfx1151 \
+    && dnf clean all && rm -rf /var/cache/dnf/*
+
+ENV ROCM_PATH=/opt/rocm HIP_PATH=/opt/rocm \
+    PATH=/opt/rocm/bin:/opt/rocm/core/bin:/opt/rocm/core/lib/llvm/bin:$PATH \
+    LD_LIBRARY_PATH=/opt/rocm/core/lib/rocm_sysdeps/lib:/opt/rocm/core/lib
+
+ARG GUFO_REPOSITORY=https://github.com/gufo-org/gufo.git
+COPY --from=xrt /opt/xilinx/xrt /opt/xilinx/xrt
+ARG GUFO_COMMIT
+ARG BUILD_JOBS=4
+WORKDIR /opt/gufo
+RUN git clone --filter=blob:none --single-branch --branch main --no-checkout "$GUFO_REPOSITORY" . \
+    && git checkout --detach "$GUFO_COMMIT" \
+    && git merge-base --is-ancestor "$GUFO_COMMIT" origin/main \
+    && test "$(git rev-parse HEAD)" = "$GUFO_COMMIT" \
+    && cmake -S . -B build/release -G Ninja \
+         -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+         -DCMAKE_CXX_FLAGS='-include format' \
+         -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+         -DBUILD_TESTING=OFF -DGUFO_BUILD_TOOLS=OFF -DENGINE_ENABLE_HIP=ON \
+         -DCMAKE_HIP_ARCHITECTURES=gfx1151 \
+         -DGUFO_REVISION="$GUFO_COMMIT" \
+         -DGUFO_RELEASE_VERSION="$(cat version.txt)" \
+         -DCMAKE_INSTALL_PREFIX=/usr/local \
+    && cmake --build build/release --parallel "$BUILD_JOBS" \
+    && cmake --install build/release \
+    && /usr/local/bin/gufo --help
+
+FROM registry.fedoraproject.org/fedora-minimal:44 AS gufo-runtime
+
+ARG GUFO_REPOSITORY=https://github.com/gufo-org/gufo.git
+ARG GUFO_COMMIT
+LABEL org.opencontainers.image.source="$GUFO_REPOSITORY" \
+      org.opencontainers.image.revision="$GUFO_COMMIT" \
+      org.opencontainers.image.title="Gufo ROCm 10.2 for Strix Halo"
+
+RUN <<'EOF'
+tee /etc/yum.repos.d/rocm.repo <<REPO
+[amdrocm-stable]
+name=ROCm 10.2.0
+baseurl=https://stable.repo.amd.com/rocm/core/packages/rhel10/x86_64
+enabled=1
+priority=50
+gpgcheck=1
+gpgkey=https://stable.repo.amd.com/rocm/gpg/packages.gpg
+REPO
+EOF
+
+COPY --from=openh264 /root/openh264-local.rpm /tmp/openh264-local.rpm
+RUN microdnf -y --nodocs --setopt=install_weak_deps=0 --setopt=retries=5 \
+      --disablerepo=fedora-cisco-openh264 install \
+      /tmp/openh264-local.rpm \
+      bash ca-certificates git-core libatomic libstdc++ libgcc libgomp sudo \
+      libicu libcurl openssl-libs libpng libjpeg-turbo libwebp python3 procps-ng \
+      libsndfile soxr ffmpeg-free opus libuuid \
+      libavformat-free libavcodec-free libavutil-free libswscale-free \
+      amdrocm10.2-gfx1151 \
+    && microdnf clean all && rm -rf /var/cache/dnf/* \
+    && ln -s core-10.2 /opt/rocm/core \
+    && ln -s core-10.2/bin /opt/rocm/bin \
+    && ln -s core-10.2/include /opt/rocm/include \
+    && ln -s core-10.2/lib /opt/rocm/lib \
+    && ln -s core-10.2/libexec /opt/rocm/libexec \
+    && ln -s core-10.2/lib/llvm /opt/rocm/llvm \
+    && ln -s core-10.2/share /opt/rocm/share \
+    && ln -s core-10.2/lib/llvm/amdgcn /opt/rocm/amdgcn
+
+ENV ROCM_PATH=/opt/rocm HIP_PATH=/opt/rocm \
+    PATH=/opt/rocm/bin:/opt/rocm/core/bin:/opt/rocm/core/lib/llvm/bin:$PATH \
+    LD_LIBRARY_PATH=/opt/rocm/core/lib/rocm_sysdeps/lib:/opt/rocm/core/lib
+
+COPY --from=builder /usr/local/ /usr/local/
+ENV PYTHONNOUSERSITE=1
+CMD ["/bin/bash"]
+
+# A published Gufo runtime can also be selected to qualify the userspace-only change.
+FROM ${GUFO_RUNTIME}
+ARG GUFO_COMMIT
+COPY --from=npu-designs /usr/local/share/gufo/npu/ /usr/local/share/gufo/npu/
+COPY --from=xrt /opt/xilinx/xrt/lib/ /opt/xilinx/xrt/lib/
+COPY --from=xrt /opt/xilinx/xrt/license/ /opt/xilinx/xrt/license/
+RUN echo /usr/local/lib > /etc/ld.so.conf.d/gufo.conf \
+    && echo /usr/local/lib64 >> /etc/ld.so.conf.d/gufo.conf \
+    && echo /opt/rocm/core/lib >> /etc/ld.so.conf.d/gufo.conf \
+    && echo /opt/rocm/core/lib/rocm_sysdeps/lib >> /etc/ld.so.conf.d/gufo.conf \
+    && echo /opt/xilinx/xrt/lib >> /etc/ld.so.conf.d/gufo.conf \
+    && ldconfig \
+    && ldd /usr/local/lib/gufo/libgufo_npu_xrt.so > /tmp/gufo-xrt-linkage \
+    && cat /tmp/gufo-xrt-linkage \
+    && ! grep -F 'not found' /tmp/gufo-xrt-linkage \
+    && rm /tmp/gufo-xrt-linkage \
+    && ffmpeg -version \
+    && ffprobe -version
+
+# XRT opens core and the XDNA plugin at runtime, beyond the dependencies ldd sees.
+RUN python3 -c "import ctypes as c, os; [c.CDLL(name, mode=os.RTLD_NOW) for name in ('libxrt_coreutil.so.2', 'libxrt_core.so.2', 'libxrt_driver_xdna.so.2', '/usr/local/lib/gufo/libgufo_npu_xrt.so')]"
+
+# Keep the device programs and the host runtime on the same Gufo revision.
+RUN gufo --version | head -n 1 | grep -F "($GUFO_COMMIT)" \
+    && cd /usr/local/share/gufo/npu \
+    && test -s npu-artifacts.txt \
+    && while IFS= read -r artifact; do test -s "$artifact" || exit 1; done < npu-artifacts.txt

@@ -31,9 +31,19 @@ services:
   gufo:
     <<: *runtime
     profiles: [gufo]
-    # Local source build, not a publicly pullable image. See build-gufo.sh.
-    image: gufo-local:982bffea-rocm10
+    # Local source build, not a publicly pullable image.
+    # Build with: docker compose --profile gufo build gufo
+    # (or run build-gufo/build-gufo.sh, which produces the same tag).
+    image: gufo-local:ca42c1-rocm102
     pull_policy: never
+    # The image is x86-64 only (gfx1151, rhel10/x86_64 ROCm repo, x86_64
+    # wheels). Pin it so non-amd64 build hosts resolve the right packages.
+    platform: linux/amd64
+    build:
+      context: ./build-gufo
+      args:
+        GUFO_REPOSITORY: https://github.com/gufo-org/gufo.git
+        GUFO_COMMIT: ca42c1761cc900cd823961e58d9c02ee9bf86133
     ports:
       - "127.0.0.1:${API_PORT:-18080}:18080"
     volumes:
@@ -58,9 +68,9 @@ services:
       - --served-model-name
       - flash-next
       - --context
-      - "126000"
+      - "262144"
       - --max-tokens
-      - "126000"
+      - "262144"
       - --think
       - "on"
       - --temperature
@@ -81,32 +91,24 @@ services:
   halogen:
     <<: *runtime
     profiles: [halogen]
-    # Published 0.14.2 image, pinned to the digest actually tested.
-    image: ghcr.io/peonist-ai/halogen-flash-server@sha256:f3f99aa48f3a051f18da9ee24b333ca108fe745773fd036a365fe1875871d0be
+    image: ghcr.io/peonist-ai/halogen-flash-server:0.21.0
     ports:
-      - "127.0.0.1:${API_PORT:-18080}:8731"
+      - "0.0.0.0:${API_PORT:-18080}:8731"
     volumes:
       - type: bind
-        source: "${MODELS_DIR:?Set MODELS_DIR}"
+        source: "${HALOGEN_MODELS_DIR:?Set HALOGEN_MODELS_DIR}"
         target: /models
         read_only: true
         bind:
           create_host_path: false
-      - type: bind
-        source: "${HALOGEN_SUPPORT_DIR:?Set HALOGEN_SUPPORT_DIR}"
-        target: /support
-        read_only: true
-        bind:
-          create_host_path: false
     environment:
-      HALOGEN_CHECKPOINT: /models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf
-      HALOGEN_TOKENIZER: /support/tokenizer
-      HALOGEN_MTP_HEAD: /support/qwen38-flash-next-mtp.hgn
-      HALOGEN_MODEL_ID: flash-next
-      HALOGEN_CTX: "126000"
-      HALOGEN_KV_SLOTS: "3"
-      # Three independently 256-aligned 126K regions: 3 * 126208.
-      HALOGEN_KV_POOL_POSITIONS: "378624"
+      HALOGEN_CHECKPOINT: /models/qwen3.8-flash-next-ud-q4@k-xl.hgn
+      HALOGEN_MTP_HEAD: /models/qwen38-flash-next-mtp.hgn
+      HALOGEN_TOKENIZER: /models/tokenizer
+      HALOGEN_MODEL_ID: halogen-qwen3.8-flash-next
+      HALOGEN_CTX: "262144"
+      HALOGEN_KV_SLOTS: "2"
+      HALOGEN_KV_POOL_POSITIONS: "262144"
       HALOGEN_KV_POOL_FIT: "0"
       HALOGEN_MAX_TOK: "8192"
       HALOGEN_PREFILL_CHUNK: "8192"
@@ -118,6 +120,6 @@ services:
       HALOGEN_ENABLE_THINKING: "1"
       HALOGEN_THINKING_ANSWER_ROOM: "0"
       HALOGEN_MAX_TOKENS_DEFAULT: "32768"
-      HALOGEN_MAX_TOKENS_CAP: "126000"
+      HALOGEN_MAX_TOKENS_CAP: "262144"
       HALOGEN_ENGINE_WAIT_S: "900"
       HOME: /tmp

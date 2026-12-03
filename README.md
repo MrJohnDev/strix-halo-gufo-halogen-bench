@@ -19,9 +19,9 @@ Framework Desktop, Ryzen AI Max+ 395 / Radeon 8060S, 128 GB shared RAM,
 Ubuntu 26.04, 512 MiB firmware UMA carve-out.
 
 | Setting | Gufo | Halogen |
-|---|---|---|
-| Version tested | `982bffea86fd5568759a420c4808c5b2123161c8`, ROCm 10 | `0.14.2` |
-| Target weights | Same four `UD-Q4_K_XL` GGUF shards | Same four `UD-Q4_K_XL` GGUF shards |
+| --- | --- | --- |
+| Version tested | `982bffea86fd5568759a420c4808c5b2123161c8`, ROCm 10.2 | `0.21.0` |
+| Target weights | Same four `UD-Q4_K_XL` GGUF shards | Same four `UD-Q4_K_XL` GGUF shards converted |
 | Total context per request | 126,000 tokens | 126,000 tokens |
 | Concurrent sessions | 3 | 3 |
 | Shared context pool | Engine-managed session state | 378,624 positions, shrinking disabled |
@@ -44,9 +44,11 @@ image was older, so Gufo was built from source.
 
 ## Files
 
-- `compose.yaml`: both services, selectable by profile.
+- `docker-compose.yml`: both services, selectable by profile.
 - `example.env`: local paths and numeric device-group IDs.
-- `build-gufo.sh`: source- and recipe-pinned Gufo build.
+- `build-gufo/`: source- and recipe-pinned Gufo build (Dockerfile,
+  `openh264.spec` and `build-gufo.sh`, an alternative to
+  `docker compose --profile gufo build gufo`).
 - [`tuned/strix-halo-performance/tuned.conf`](tuned/strix-halo-performance/tuned.conf): the host's TuneD profile.
 
 ## Model directories
@@ -65,25 +67,28 @@ Qwen3.8-Flash-Next-GGUF/
 ```
 
 Source: [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/38bb39ee97821de2c9009abb7e93950eec396e66),
-revision `38bb39ee97821de2c9009abb7e93950eec396e66`.
+revision `f5d175de2cf7f720d45d6064019a81fcf056e986`.
 
-Set `HALOGEN_SUPPORT_DIR` to the directory containing
-`qwen38-flash-next-mtp.hgn` and the complete `tokenizer/` directory from
+Set `HALOGEN_MODELS_DIR` to the directory the halogen service mounts at
+`/models`. It must contain the checkpoint whose name `HALOGEN_CHECKPOINT`
+in `docker-compose.yml` points to, the MTP head `qwen38-flash-next-mtp.hgn`,
+and the complete `tokenizer/` directory. The head and tokenizer come from
 [`peonist-ai/halogen-qwen3.8-flash-next`](https://huggingface.co/peonist-ai/halogen-qwen3.8-flash-next/tree/6bee31c0d22ce405b86f51aec741f08c0be923c8),
-revision `6bee31c0d22ce405b86f51aec741f08c0be923c8`.
+revision `6bee31c0d22ce405b86f51aec741f08c0be923c8`; keep `HALOGEN_CHECKPOINT`
+in sync with the checkpoint file you place there.
 
 With the Hugging Face CLI installed, the corresponding downloads are:
 
 ```bash
 hf download unsloth/Qwen3.8-Flash-Next-GGUF \
-  --revision 38bb39ee97821de2c9009abb7e93950eec396e66 \
+  --revision f5d175de2cf7f720d45d6064019a81fcf056e986 \
   --include 'UD-Q4_K_XL/*' 'MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf' \
   --local-dir /srv/models/Qwen3.8-Flash-Next-GGUF
 
 hf download peonist-ai/halogen-qwen3.8-flash-next \
   --revision 6bee31c0d22ce405b86f51aec741f08c0be923c8 \
   --include 'qwen38-flash-next-mtp.hgn' 'tokenizer/*' \
-  --local-dir /srv/models/halogen-flash-support
+  --local-dir /srv/models/halogen-models
 ```
 
 ## Configure and run
@@ -100,7 +105,7 @@ id -g
 stat -c %g /dev/kfd
 stat -c %g /dev/dri/renderD128
 
-bash build-gufo.sh
+docker compose --profile gufo build gufo   # or: bash build-gufo/build-gufo.sh
 docker compose --profile halogen pull
 docker compose --profile gufo --profile halogen config --quiet
 
@@ -119,7 +124,33 @@ finishes; `docker compose logs -f` shows startup. Both profiles use the same
 loopback API port. Stop any existing model server before using these services.
 Both GPU devices belong to group 990 on the tested host, so `group_add` lists
 that GID once. If the two `stat` commands return different GIDs on your host,
-add the second numeric GID as another `group_add` entry in `compose.yaml`.
+add the second numeric GID as another `group_add` entry in `docker-compose.yml`.
+
+## Podman
+
+The same Compose file works with Podman, either through `podman compose`
+(it delegates to `podman-compose` or Docker Compose, whichever is installed)
+or through Podman's Docker-compatible socket:
+
+```bash
+sudo systemctl enable --now podman.socket
+export DOCKER_HOST=unix:///run/podman/podman.sock
+docker compose --profile gufo build gufo
+docker compose --profile gufo up -d
+```
+
+`build-gufo/build-gufo.sh` auto-detects Podman when Docker is absent;
+override the choice with `CONTAINER_CLI=podman` or `CONTAINER_CLI=docker`.
+
+For **rootless** Podman, run the service as your own host user instead of
+mapping numeric IDs: set `HOST_UID=0`, `HOST_GID=0` and `GPU_GID=keep-groups`
+in `.env`. `keep-groups` passes your host supplementary groups into the
+container, so your account must already be in the `render` group that owns
+`/dev/kfd`, and you must log out and back in after `usermod` so the systemd
+user session picks the new group up. Rootless sessions can also cap
+`memlock`; ROCm wants it unlimited, so raise it for your user session
+(`DefaultLimitMEMLOCK=infinity` in `/etc/systemd/user.conf.d/`, then
+re-login) if model loading fails with allocation errors.
 
 ## Exact measured request
 
@@ -175,9 +206,15 @@ prefill throughput or thermally steady-state behavior.
 ## Image identity
 
 - Gufo source-built image observed locally:
-  `sha256:ec61bb4be96f1dd94574d33c8878c0cfb7a59840ce8b21c5f0e248183ffe67f2`.
-  This is a local image ID, not a public download. `build-gufo.sh` creates the tag
-  used by Compose. Source and recipe are pinned; Fedora/ROCm package resolution
-  at build time can produce a different image digest.
+  `sha256:ca42c1761cc900cd823961e58d9c02ee9bf86133`.
+  This is a local image ID, not a public download. `docker compose --profile gufo
+  build gufo` and `build-gufo/build-gufo.sh` both create the
+  `gufo-local:ca42c1-rocm102` tag used by Compose. Source and recipe are pinned;
+  Fedora/ROCm package resolution at build time can produce a different image digest.
+- The build never contacts `ciscobinary.openh264.org` (Fedora's only openh264
+  mirror, which refuses connections from some regions). It builds the same
+  `libopenh264.so.8` soname from the pinned upstream v2.7.0 source archive and
+  packages it with `build-gufo/openh264.spec`; the Fedora cisco-openh264
+  repository is disabled in every package transaction.
 - Halogen public image:
-  `ghcr.io/peonist-ai/halogen-flash-server@sha256:f3f99aa48f3a051f18da9ee24b333ca108fe745773fd036a365fe1875871d0be`.
+  `ghcr.io/peonist-ai/halogen-flash-server@0.21.0`.
