@@ -46,7 +46,7 @@ x-gufo-serve: &gufo-serve
   - --model
   - /models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf
   - --served-model-name
-  - flash-next
+  - qwen3.8-flash-next
   - --context
   - "262144"
   - --max-tokens

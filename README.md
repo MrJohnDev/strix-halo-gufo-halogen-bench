@@ -3,7 +3,7 @@
 These are the **tested runtime settings** from the September 28, 2026 comparison,
 packaged as Docker Compose services. The measured runs used direct `docker run`.
 The inference settings here match those runs; Compose adds service restart/log
-rotation policy, uses the model alias `flash-next`, and publishes port 18080.
+rotation policy, uses the model alias `qwen3.8-flash-next`, and publishes port 18080.
 
 The tuning pass was small: Gufo MTP ceilings 4/7 and Halogen prefill arenas 4K/8K.
 It selected MTP-4 and an 8K arena. This is a reproducible configuration, not a
@@ -196,7 +196,7 @@ prefill scratch; it is not a generation limit.
 curl http://127.0.0.1:18080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{
-    "model": "flash-next",
+    "model": "qwen3.8-flash-next",
     "messages": [{"role": "user", "content": "Implement Python function merge_intervals(intervals). Input is a list of [start,end] closed integer intervals with start <= end. Return a new list sorted by start, merging overlapping OR touching intervals (e.g. [1,3] and [3,4] merge; [1,2] and [3,4] do not). Handle empty input, duplicates, negative endpoints, and zero-length intervals. Do not mutate the input. O(n log n) time. Return only the complete Python code in one python code block, using the standard library."}],
     "temperature": 1.0,
     "top_p": 0.95,
