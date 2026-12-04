@@ -39,12 +39,11 @@ Gufo's server documentation:
 
 ## Model directory
 
-`MODELS_DIR` defaults to the Qwen4 repository tree, shared with
-`gufo_Qwen4-35B-A3B_Q6_K_XL` (each project's `download` fetches only its
-own quant subdirectory):
+`MODELS_DIR` is this project's own tree, named after the quant it serves
+(`gufo_Qwen4-35B-A3B_Q6_K_XL` keeps a separate `...-q6-k-xl`):
 
 ```text
-qwen4-35b-a3b/
+qwen4-35b-a3b-q4-k-xl/
 ├── UD-Q4_K_XL/          # 2 shards, 36.2 GB: 24.7 GB weights + 11.5 GB IQ4_NL engram
 │   └── ...
 ├── MTP/

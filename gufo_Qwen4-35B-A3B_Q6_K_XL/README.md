@@ -44,12 +44,11 @@ except for the quant path and the served name:
 
 ## Model directory
 
-`MODELS_DIR` defaults to the Qwen4 repository tree, shared with
-`gufo_Qwen4-35B-A3B_Q4_K_XL` (each project's `download` fetches only its
-own quant subdirectory):
+`MODELS_DIR` is this project's own tree, named after the quant it serves
+(`gufo_Qwen4-35B-A3B_Q4_K_XL` keeps a separate `...-q4-k-xl`):
 
 ```text
-qwen4-35b-a3b/
+qwen4-35b-a3b-q6-k-xl/
 ├── UD-Q6_K_XL/          # 2 shards, 52.2 GB: 30.4 GB weights + 21.8 GB Q8_0 engram
 │   └── ...
 ├── MTP/

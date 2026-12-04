@@ -19,7 +19,7 @@ release this model was validated on.
 revision `f5d175de2cf7f720d45d6064019a81fcf056e986` - the root README's pin):
 
 ```text
-qwen3.8-flash-next/
+qwen3.8-flash-next-q4-k-xl/
 ├── UD-Q4_K_XL/                                  # 4 shards
 ├── MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
 └── mmproj-BF16.gguf
