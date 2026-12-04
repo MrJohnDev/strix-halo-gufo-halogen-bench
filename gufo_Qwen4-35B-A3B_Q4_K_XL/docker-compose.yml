@@ -151,7 +151,7 @@ services:
     entrypoint:
       - /bin/sh
     command:
-      - -eu
+      - -euc
       - |
         /usr/local/bin/fetch-models.sh
         if [ "$${ENGRAM_SWAP:-on}" != on ]; then

@@ -38,7 +38,8 @@ mkdir -p "$MODELS_DIR"       # after sourcing .env, or type the path
 # One time, from the repository root, if the fetcher image is missing:
 #   docker compose --profile download-gufo build download-gufo
 
-docker compose --profile download up    # resumable
+# run (not up) gives the downloader a TTY, so the progress bars render
+docker compose --profile download run --rm download   # resumable
 docker compose --profile serve up -d
 curl --fail http://127.0.0.1:18080/ready
 ```
