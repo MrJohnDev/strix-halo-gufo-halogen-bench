@@ -12,11 +12,11 @@
 # Note: docker compose config re-serializes long values with line wraps -
 # verify such values with --format json, not grep.
 #
-# REQUIRES a gufo-runtime build with Qwen4 support. v0.39.0 (2026-12-02)
-# predates the model and Gufo main does not list it yet as of 2026-12-04:
-# until support ships, serve refuses the checkpoint with an unknown-
-# architecture error. GUFO_RUNTIME_VERSION defaults to the rolling `edge`
-# channel; pin the first stable release that adds Qwen4 once published.
+# REQUIRES a gufo-runtime build with Qwen4 support. The pinned 0.39.0
+# (2026-12-02) predates the model and refuses its checkpoint with an
+# unknown-architecture error; Gufo main added qwen4exp (checked 2026-12-04,
+# inside the Flash-Next module), so set GUFO_RUNTIME_VERSION=edge until the
+# first release that contains it.
 name: gufo-qwen4-35b-a3b-q4-k-xl
 
 x-runtime: &runtime
@@ -140,6 +140,35 @@ services:
     # pull_policy never keeps this profile build- and pull-free.
     pull_policy: never
     image: flash-next-downloader:local
+    # After a successful fetch, stamp the downloaded Q8_0 engram table as
+    # split 2 of 2 (engram/set_split.py, stdlib only) and copy it over the
+    # quant's shipped IQ4_NL shard 2 (write a .tmp, rename into place). The
+    # shipped shard is kept beside it as *.original and the table file
+    # stays in engram/, so re-running this profile re-heals the swap even
+    # after hf notices the mismatched shard and re-downloads the original.
+    # $${...} escapes keep the shell reads out of Compose interpolation;
+    # ENGRAM_SWAP=off (example.env) leaves the shipped table alone.
+    entrypoint:
+      - /bin/sh
+    command:
+      - -eu
+      - |
+        /usr/local/bin/fetch-models.sh
+        if [ "$${ENGRAM_SWAP:-on}" != on ]; then
+          echo "ENGRAM_SWAP=off: UD-Q4_K_XL shard 2 stays as downloaded (IQ4_NL table)"
+          exit 0
+        fi
+        table="$${TARGET_DIR?}/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file"
+        shard="$${TARGET_DIR?}/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+        if [ ! -f "$$table" ]; then
+          echo "missing $$table: restore the engram/ pattern or set ENGRAM_SWAP=off" >&2
+          exit 1
+        fi
+        [ -f "$$shard.original" ] || mv "$$shard" "$$shard.original"
+        python3 "$${TARGET_DIR?}/engram/set_split.py" "$$table" 2 2
+        cp "$$table" "$$shard.tmp"
+        mv "$$shard.tmp" "$$shard"
+        echo "engram: UD-Q4_K_XL shard 2 now carries the Q8_0 table (original kept as *.original)"
     volumes:
       - type: bind
         source: "${MODELS_DIR:?Set MODELS_DIR}"
@@ -150,11 +179,11 @@ services:
       HF_REPO: unsloth/Qwen4-35B-A3B-GGUF
       HF_REVISION: 3ef64303abd0e81681d257437fc35d1ab0d49519
       # Shard 2 of UD-Q4_K_XL carries the quant's own IQ4_NL engram table,
-      # so serving works without the engram/ files. They upgrade it: the
-      # Q8_0 table is Unsloth's example pairing for UD-Q4_K_XL (KLD vs
-      # BF16 0.0325 vs 0.0334), stamped into place with set_split.py or
-      # loaded through a --ple-style flag when the engine grows one.
+      # so serving works without the engram/ files. The Q8_0 table is
+      # Unsloth's upgrade pairing for UD-Q4_K_XL (KLD vs BF16 0.0325 vs
+      # 0.0334) and the entrypoint script above installs it over the shard.
       HF_INCLUDE: mmproj-BF16.gguf MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file engram/set_split.py UD-Q4_K_XL/*
       HF_TOKEN: ${HF_TOKEN:-}
       TARGET_DIR: /data
       HOME: /tmp
+      ENGRAM_SWAP: ${ENGRAM_SWAP:-on}

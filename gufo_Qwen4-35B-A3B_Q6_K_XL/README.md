@@ -15,11 +15,13 @@ context; text, images, video. Source
 revision `3ef64303abd0e81681d257437fc35d1ab0d49519` (HEAD as checked
 2026-12-04).
 
-> **Engine support.** v0.39.0 (2026-12-02) predates the model, and neither
-> its changelog nor Gufo `main` lists Qwen4 as of 2026-12-04 - until support
-> ships, `serve` refuses the checkpoint with an unknown-architecture error.
-> `GUFO_RUNTIME_VERSION` defaults to the rolling `edge` channel; once a
-> stable release adds Qwen4, pin it.
+> **Engine support.** `example.env` pins `GUFO_RUNTIME_VERSION=0.39.0`,
+> the latest release (2026-12-02), but that build predates the model:
+> `serve` refuses the checkpoint with an unknown-architecture error.
+> Gufo `main` does support `qwen4exp` (checked 2026-12-04, inside the
+> Flash-Next module: native `per_layer_token_embd` engram weights and an
+> MTP draft sidecar), so set `GUFO_RUNTIME_VERSION=edge` to run this model
+> today, then pin the first release that contains it.
 
 Q6 vs Q4 (Unsloth quant sweep): KLD vs BF16 0.0247 vs 0.0375, accuracy
 94.9% vs 95.0% - within noise of each other and of BF16, at equal decode
@@ -61,23 +63,31 @@ qwen4-35b-a3b/
 ### The engram files
 
 Every quant's second shard holds only the 20.5B-value per-layer n-gram
-embedding table, so serving works without the `engram/` files. UD-Q6_K_XL
-already ships the Q8_0 table, so a Q8_0 swap file would be a byte-identical
-21.8 GB download; the only upgrade for this quant is the **lossless BF16**
-table, stamped as file 2 of 2 and dropped over the shard:
+embedding table (`per_layer_token_embd.weight`), so serving works without
+the `engram/` files. UD-Q6_K_XL already ships the Q8_0 table, so a Q8_0
+swap file would be a byte-identical 21.8 GB download; the only upgrade for
+this quant is the **lossless BF16** table, and it costs ~19 GB more
+resident memory than the shipped Q8_0.
+
+The `download` profile applies it automatically after a successful fetch:
 
 ```bash
 python engram/set_split.py engram/Qwen4-35B-A3B-engram-BF16.gguf_file 2 2
-mv engram/Qwen4-35B-A3B-engram-BF16.gguf_file \
-   UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf
+cp engram/Qwen4-35B-A3B-engram-BF16.gguf_file \
+   UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf  # via .tmp + rename
 ```
 
-Keep a copy of the original shard (or re-download it) before swapping; drop
-the `engram/` patterns from the download's `HF_INCLUDE` to skip both files.
-The table is streamed as a weight (CPU/SSD in llama.cpp via
-`-ot per_layer_token_embd`); Gufo's engine manages that itself on Strix
-Halo. The BF16 table lives in RAM, so an upgrade costs ~19 GB more than the
-shipped Q8_0 table.
+The shipped shard is kept next to it as `...00002-of-00002.gguf.original`
+and the table file stays in `engram/`, so re-running the profile re-heals
+the swap even after hf notices the mismatched shard and re-downloads the
+original. `ENGRAM_SWAP=off` in `.env` skips all of this (the shipped Q8_0
+is the sensible default if the BF16 table does not fit alongside three
+1M-context sessions); to revert for good, set that first and then move the
+`.original` back over the shard. Drop the `engram/` patterns from
+`HF_INCLUDE` to also skip the 41 GB download. The engine treats the table
+as an ordinary weight (llama.cpp would stream it from CPU/SSD with
+`-ot per_layer_token_embd`; Gufo's engine manages that itself on Strix
+Halo).
 
 ## Run
 
