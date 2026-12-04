@@ -56,6 +56,11 @@ profile now uses the official `ghcr.io/gufo-org/toolboxes` runtime image; the
 - `download-models/`: one-shot Hugging Face fetcher image (Dockerfile and
   `fetch-models.sh`) behind the separate `download-gufo` and
   `download-halogen` profiles.
+- `gufo_Qwen3.8-Flash-Next_Q4_K_XL/`, `gufo_Qwen4-35B-A3B_Q4_K_XL/`,
+  `gufo_Qwen4-35B-A3B_Q6_K_XL/`: standalone Gufo-runtime-only projects,
+  one per model and quant, each with exactly two profiles - `download`
+  (one-shot fetch) and `serve`. The runtime image tag comes from
+  `GUFO_RUNTIME_VERSION` and nothing is built inside them.
 - [`tuned/strix-halo-performance/tuned.conf`](tuned/strix-halo-performance/tuned.conf): the host's TuneD profile.
 
 ## Model directories

@@ -1,0 +1,121 @@
+# Qwen3.8 Flash-Next UD-Q4_K_XL on the official Gufo runtime image. The
+# settings are the measured ones from the repository-root comparison.
+#
+# Two profiles:
+#   docker compose --profile download up      one-shot fetch, exits
+#   docker compose --profile serve up -d      the API on ${API_PORT:-18080}
+#
+# Nothing is built: the downloader reuses the image already built at the
+# repository root. Model paths and file lists are literal strings for
+# clarity; only short values (tag, paths, IDs) use ${...} interpolation.
+# Note: docker compose config re-serializes long values with line wraps -
+# verify such values with --format json, not grep.
+name: gufo-flash-next-q4-k-xl
+
+x-runtime: &runtime
+  user: "${HOST_UID:?Set HOST_UID}:${HOST_GID:?Set HOST_GID}"
+  # Both devices share one group on the tested host. If yours differ, add
+  # the second numeric GID here once; Compose rejects duplicate list entries.
+  group_add:
+    - "${GPU_GID:?Set GPU_GID}"
+  devices:
+    - /dev/kfd:/dev/kfd
+    - /dev/dri:/dev/dri
+  ipc: host
+  ulimits:
+    memlock:
+      soft: -1
+      hard: -1
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 30m
+      max-file: "3"
+  restart: unless-stopped
+  stop_grace_period: 120s
+
+services:
+  serve:
+    <<: *runtime
+    profiles: [serve]
+    # The image is amd64-only and carries a fixed gufo account, so keep
+    # HOST_UID/HOST_GID at 1000:1000 (rootless Podman: see the root README).
+    image: ghcr.io/gufo-org/toolboxes/gufo-runtime:${GUFO_RUNTIME_VERSION:?Set GUFO_RUNTIME_VERSION in .env}
+    platform: linux/amd64
+    ports:
+      - "0.0.0.0:${API_PORT:-18080}:18080"
+    volumes:
+      - type: bind
+        source: "${MODELS_DIR:?Set MODELS_DIR}"
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - gufo
+      - serve
+      - --host
+      - 0.0.0.0
+      - --port
+      - "18080"
+      - --sessions
+      - "3"
+      # Image parts arrive base64-encoded, so a single photo goes past the
+      # 8 MiB request-body default and gets 413. The engine allows 20 MiB
+      # of encoded image data per request; 32 MiB covers the base64 copy.
+      - --max-request-bytes
+      - "33554432"
+      - llm
+      - --model
+      - /models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf
+      # The vision sidecar; without it every image request fails and
+      # /v1/models reports text-only input modalities.
+      - --mmproj
+      - /models/mmproj-BF16.gguf
+      - --served-model-name
+      - qwen3.8-flash-next
+      - --context
+      - "262144"
+      - --max-tokens
+      - "262144"
+      - --think
+      - "on"
+      - --temperature
+      - "1.0"
+      - --top-p
+      - "0.95"
+      - --top-k
+      - "20"
+      - --max-pending
+      - "4"
+      - --speculative
+      - mtp
+      - --mtp-model
+      - /models/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+      - --draft-tokens
+      - "4"
+
+  download:
+    <<: *runtime
+    profiles: [download]
+    restart: "no"
+    # The one-shot Hugging Face fetcher image built at the repository root
+    # (docker compose --profile download-gufo build download-gufo).
+    # pull_policy never keeps this profile build- and pull-free.
+    pull_policy: never
+    image: flash-next-downloader:local
+    volumes:
+      - type: bind
+        source: "${MODELS_DIR:?Set MODELS_DIR}"
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      HF_REPO: unsloth/Qwen3.8-Flash-Next-GGUF
+      HF_REVISION: f5d175de2cf7f720d45d6064019a81fcf056e986
+      HF_INCLUDE: mmproj-BF16.gguf MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf UD-Q4_K_XL/*
+      HF_TOKEN: ${HF_TOKEN:-}
+      TARGET_DIR: /data
+      HOME: /tmp

@@ -1,0 +1,160 @@
+# Qwen4-35B-A3B UD-Q6_K_XL on the official Gufo runtime image.
+# (unsloth/Qwen4-35B-A3B-GGUF, published 2026-12-03; qwen4exp: 35B total /
+# 3B active + 20.5B n-gram embedding + 2B MTP; native 1M context.)
+#
+# Two profiles:
+#   docker compose --profile download up      one-shot fetch, exits
+#   docker compose --profile serve up -d      the API on ${API_PORT:-18080}
+#
+# Nothing is built: the downloader reuses the image already built at the
+# repository root. Model paths and file lists are literal strings for
+# clarity; only short values (tag, paths, IDs) use ${...} interpolation.
+# Note: docker compose config re-serializes long values with line wraps -
+# verify such values with --format json, not grep.
+#
+# REQUIRES a gufo-runtime build with Qwen4 support. v0.39.0 (2026-12-02)
+# predates the model and Gufo main does not list it yet as of 2026-12-04:
+# until support ships, serve refuses the checkpoint with an unknown-
+# architecture error. GUFO_RUNTIME_VERSION defaults to the rolling `edge`
+# channel; pin the first stable release that adds Qwen4 once published.
+name: gufo-qwen4-35b-a3b-q6-k-xl
+
+x-runtime: &runtime
+  user: "${HOST_UID:?Set HOST_UID}:${HOST_GID:?Set HOST_GID}"
+  # Both devices share one group on the tested host. If yours differ, add
+  # the second numeric GID here once; Compose rejects duplicate list entries.
+  group_add:
+    - "${GPU_GID:?Set GPU_GID}"
+  devices:
+    - /dev/kfd:/dev/kfd
+    - /dev/dri:/dev/dri
+  ipc: host
+  ulimits:
+    memlock:
+      soft: -1
+      hard: -1
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 30m
+      max-file: "3"
+  restart: unless-stopped
+  stop_grace_period: 120s
+
+services:
+  serve:
+    <<: *runtime
+    profiles: [serve]
+    # The image is amd64-only and carries a fixed gufo account, so keep
+    # HOST_UID/HOST_GID at 1000:1000 (rootless Podman: see the root README).
+    image: ghcr.io/gufo-org/toolboxes/gufo-runtime:${GUFO_RUNTIME_VERSION:?Set GUFO_RUNTIME_VERSION in .env}
+    platform: linux/amd64
+    ports:
+      - "0.0.0.0:${API_PORT:-18080}:18080"
+    volumes:
+      - type: bind
+        source: "${MODELS_DIR:?Set MODELS_DIR}"
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - gufo
+      - serve
+      - --host
+      - 0.0.0.0
+      - --port
+      - "18080"
+      - --sessions
+      - "3"
+      # Image parts arrive base64-encoded, so a single photo goes past the
+      # 8 MiB request-body default and gets 413. The engine allows 20 MiB
+      # of encoded image data per request; 32 MiB covers the base64 copy.
+      - --max-request-bytes
+      - "33554432"
+      - llm
+      - --model
+      - /models/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf
+      # The vision sidecar from the repository root; without it every
+      # image request fails and /v1/models reports text-only modalities.
+      - --mmproj
+      - /models/mmproj-BF16.gguf
+      - --served-model-name
+      - qwen4-35b-a3b-q6
+      # Qwen4's native context: 1,048,576 tokens. The cache stays small at
+      # full length because 3 of every 4 layers are Gated DeltaNet
+      # (constant recurrent state) and the sparse-attention indexer reads a
+      # budgeted 512 blocks / 2,048 tokens per query. If the state pool
+      # does not fit three sessions, lower this to 524,288 before cutting
+      # --sessions.
+      - --context
+      - "1048576"
+      # Generation ceiling = Qwen's recommended agentic-task output budget
+      # within the 1M window: 262,144 reasoning + 131,072 final answer.
+      - --max-tokens
+      - "393216"
+      - --think
+      - "on"
+      # Server default for the forced reasoning cutoff; per request
+      # reasoning_budget_tokens overrides it (Gufo docs/server.md).
+      - --reasoning-budget
+      - "262144"
+      # The template's default effort is high; requests may send
+      # reasoning_effort xhigh/high/low/off.
+      - --reasoning-effort
+      - "high"
+      # Model-card thinking-mode sampling: temperature 1.0, top_p 0.95,
+      # top_k 20. min_p 0.0, presence_penalty 0.0 and repetition_penalty
+      # 1.0 are engine defaults, so no flags. Non-thinking mode
+      # (temperature 0.7, top_p 0.80, presence_penalty 1.5 with
+      # enable_thinking false) belongs to individual requests.
+      - --temperature
+      - "1.0"
+      - --top-p
+      - "0.95"
+      - --top-k
+      - "20"
+      - --max-pending
+      - "4"
+      # MTP: every Qwen4 quant embeds its MTP head (llama.cpp needs no
+      # external file); the repo additionally ships a Q8_0 head, passed
+      # here the way the Flash-Next profiles pass their shared head -
+      # revisit against Gufo's Qwen4 model page. Depth 2 per Unsloth:
+      # 1.2-1.35x decode at depths 1-2, depths 3-4 measured slower than 2
+      # (acceptance ~0.89 at 1, ~0.68 at 2).
+      - --speculative
+      - mtp
+      - --mtp-model
+      - /models/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf
+      - --draft-tokens
+      - "2"
+
+  download:
+    <<: *runtime
+    profiles: [download]
+    restart: "no"
+    # The one-shot Hugging Face fetcher image built at the repository root
+    # (docker compose --profile download-gufo build download-gufo).
+    # pull_policy never keeps this profile build- and pull-free.
+    pull_policy: never
+    image: flash-next-downloader:local
+    volumes:
+      - type: bind
+        source: "${MODELS_DIR:?Set MODELS_DIR}"
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      HF_REPO: unsloth/Qwen4-35B-A3B-GGUF
+      HF_REVISION: 3ef64303abd0e81681d257437fc35d1ab0d49519
+      # Shard 2 of UD-Q6_K_XL already carries the Q8_0 engram table, so a
+      # Q8_0 swap file would be a byte-identical 21.8 GB download; the
+      # only upgrade for this quant is the lossless BF16 table, stamped
+      # into place with set_split.py (or loaded through a --ple-style flag
+      # when the engine grows one). Drop the engram patterns to skip both.
+      HF_INCLUDE: mmproj-BF16.gguf MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf engram/Qwen4-35B-A3B-engram-BF16.gguf_file engram/set_split.py UD-Q6_K_XL/*
+      HF_TOKEN: ${HF_TOKEN:-}
+      TARGET_DIR: /data
+      HOME: /tmp
