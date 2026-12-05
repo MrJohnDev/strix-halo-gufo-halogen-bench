@@ -1,27 +1,46 @@
 # gufo_Qwen3.8-Flash-Next_Q4_K_XL
 
 Qwen3.8 Flash-Next UD-Q4_K_XL on the official
-`ghcr.io/gufo-org/toolboxes/gufo-runtime` image, with the measured settings
-from the repository-root comparison. One project, two profiles:
+`ghcr.io/gufo-org/toolboxes/gufo-runtime` image. One project, four profiles:
 
 | Profile | What it does |
 | --- | --- |
-| `download` | One-shot fetch of the model tree, then exits. Builds nothing: reuses the `flash-next-downloader:local` image already built at the repository root. |
-| `serve` | OpenAI-compatible API on `${API_PORT:-18080}` as `qwen3.8-flash-next`. |
+| `download` | One-shot fetch of the model tree (shards, vision sidecar, MTP head), then exits. Builds nothing: reuses the `flash-next-downloader:local` image already built at the repository root. |
+| `download-dflash2` | One-shot fetch of the DFlash2 drafter (~0.3 GB) from [`incoai/Qwen3.8-Flash-Next-DFlash2-GGUF`](https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2-GGUF), revision `4f5a39be8f0a9e9a573ac9824251830a8f4096d9`, into `DFlash2/`. |
+| `serve` | OpenAI-compatible API on `${API_PORT:-18080}` as `qwen3.8-flash-next`, speculating with the **DFlash2 drafter** - upstream's recommended mode since Gufo v0.40.0. |
+| `serve-mtp` | The same API with the measured MTP-4 configuration from the repository-root comparison. |
 
-The image tag comes from `GUFO_RUNTIME_VERSION` in `.env`; `0.39.0` is the
-release this model was validated on.
+The image tag comes from `GUFO_RUNTIME_VERSION` in `.env`; `0.40.0`
+(2026-12-04) is the first release containing the DFlash2 drafter, so
+`serve` needs it. `serve-mtp` also runs on the `0.39.0` the root
+comparison validated Flash-Next on.
+
+## DFlash2 vs MTP
+
+DFlash2 is a 5-layer draft model that proposes a whole block of seven
+tokens per pass (~2 ms) and verifies only the prefix likely to be kept.
+Upstream's measurements on Strix Halo (gufo PR #1550) put it **+5% over
+MTP on greedy decode, +11% with sampling and +10-22% at 4-8 concurrent
+users**; the biggest gains are on predictable-but-not-copied output (JSON
+extraction, non-English prose, math). Greedy output stays byte-identical
+to AR in both modes. MTP keeps a small lead on follow-up turns that
+rework earlier answers, on short tool calls and on copies from far back
+in a long prompt - `serve-mtp` covers those and reproduces the September
+numbers. The drafter costs ~0.3 GB of weights plus a fixed 62 MiB of
+state per session; the 2.6 GB MTP head only matters for `serve-mtp`.
 
 ## Model directory
 
-`MODELS_DIR` layout (source
+`MODELS_DIR` layout (sources
 [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF),
-revision `f5d175de2cf7f720d45d6064019a81fcf056e986` - the root README's pin):
+revision `f5d175de2cf7f720d45d6064019a81fcf056e986` - the root README's
+pin - and the incoai drafter repository at the revision above):
 
 ```text
 qwen3.8-flash-next-q4-k-xl/
 ├── UD-Q4_K_XL/                                  # 4 shards
-├── MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+├── DFlash2/Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
+├── MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf  # only serve-mtp needs it
 └── mmproj-BF16.gguf
 ```
 
@@ -38,11 +57,16 @@ mkdir -p "$MODELS_DIR"       # after sourcing .env, or type the path
 # One time, from the repository root, if the fetcher image is missing:
 #   docker compose --profile download-gufo build download-gufo
 
-# run (not up) gives the downloader a TTY, so the progress bars render
-docker compose --profile download run --rm download   # resumable
+# run (not up) gives the downloaders a TTY, so the progress bars render
+docker compose --profile download run --rm download                 # resumable
+docker compose --profile download-dflash2 run --rm download-dflash2 # the drafter
 docker compose --profile serve up -d
 curl --fail http://127.0.0.1:18080/ready
 ```
+
+For the measured MTP mode, take the port down first
+(`docker compose --profile serve down`), then
+`docker compose --profile serve-mtp up -d`.
 
 `['text', 'image']` from `/v1/models` confirms the vision sidecar loaded:
 

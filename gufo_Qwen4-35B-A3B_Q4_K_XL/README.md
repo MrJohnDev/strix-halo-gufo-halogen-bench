@@ -15,13 +15,9 @@ context; text, images, video. Source
 revision `3ef64303abd0e81681d257437fc35d1ab0d49519` (HEAD as checked
 2026-12-04).
 
-> **Engine support.** `example.env` pins `GUFO_RUNTIME_VERSION=0.39.0`,
-> the latest release (2026-12-02), but that build predates the model:
-> `serve` refuses the checkpoint with an unknown-architecture error.
-> Gufo `main` does support `qwen4exp` (checked 2026-12-04, inside the
-> Flash-Next module: native `per_layer_token_embd` engram weights and an
-> MTP draft sidecar), so set `GUFO_RUNTIME_VERSION=edge` to run this model
-> today, then pin the first release that contains it.
+> **Engine support.** `example.env` pins `GUFO_RUNTIME_VERSION=0.40.0`
+> (2026-12-04), the first release that contains `qwen4exp`; the older
+> 0.39.0 refuses the checkpoint with an unknown-architecture error.
 
 ## Serve parameters
 
@@ -35,7 +31,7 @@ Gufo's server documentation:
 | `--reasoning-budget` | `262144` | Server default forced reasoning cutoff (Gufo `docs/server.md`); per-request `reasoning_budget_tokens` overrides. |
 | `--think on` + `--reasoning-effort high` | | Hybrid thinking model, default effort `high`. Requests may send `reasoning_effort` `xhigh`/`high`/`low`/`off`; keep it constant across a conversation (it is part of the prompt). |
 | `--temperature 1.0 --top-p 0.95 --top-k 20` | | Model-card thinking-mode sampling; `min_p 0.0`, `presence_penalty 0.0`, `repetition_penalty 1.0` are engine defaults. Non-thinking mode (`temperature 0.7`, `top_p 0.8`, `presence_penalty 1.5`, `enable_thinking: false`) is a per-request setting. `preserve_thinking` is on by default. |
-| `--speculative mtp --draft-tokens 2` | | Unsloth: 1.2-1.35x decode at depths 1-2, depths 3-4 **slower than 2** (acceptance ~0.89/0.68/0.5). Every Qwen4 quant embeds its MTP head; the repo's separate `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` is passed the way the Flash-Next project passes its shared head - Gufo's Qwen4 page will settle which is canonical. |
+| `--speculative mtp --draft-tokens 2` | | Unsloth: 1.2-1.35x decode at depths 1-2, depths 3-4 **slower than 2** (acceptance ~0.89/0.68/0.5). Drafting uses the MTP head embedded in the quant's own weights (`blk.40`): Gufo's Qwen4 model page measures it at 82.1 tok/s and 56% of drafts kept, ahead of the repo's separate Q8_0 head at 75.9 tok/s and 51%, so no `--mtp-model` is passed and the separate head is not downloaded. Qwen4 has no DFlash2 drafter yet. |
 
 ## Model directory
 
@@ -46,8 +42,6 @@ Gufo's server documentation:
 qwen4-35b-a3b-q4-k-xl/
 ├── UD-Q4_K_XL/          # 2 shards, 36.2 GB: 24.7 GB weights + 11.5 GB IQ4_NL engram
 │   └── ...
-├── MTP/
-│   └── mtp-Qwen4-35B-A3B-Q8_0.gguf   # 2.0 GB
 ├── engram/
 │   ├── Qwen4-35B-A3B-engram-Q8_0.gguf_file   # 21.8 GB table upgrade
 │   └── set_split.py

@@ -26,7 +26,7 @@ Ubuntu 26.04, 512 MiB firmware UMA carve-out.
 | Total context per request | 126,000 tokens | 126,000 tokens |
 | Concurrent sessions | 3 | 3 |
 | Shared context pool | Engine-managed session state | 378,624 positions, shrinking disabled |
-| Speculation | Adaptive MTP, ceiling 4 | Default MTP depth 2 and adaptive policy |
+| Speculation | DFlash2 drafter in `gufo`; adaptive MTP, ceiling 4 in `gufo-build` (the measured run) | Default MTP depth 2 and adaptive policy |
 | Prefill tuning | Engine defaults | 8,192-token arena and chunk |
 | Sampling defaults | Temperature 1.0, top-p 0.95, top-k 20 | Same |
 | Thinking | On | On; automatic answer reserve disabled |
@@ -40,15 +40,20 @@ Three configured sessions describes capacity; the final easy test was a single
 request, not three simultaneously full contexts.
 
 These were the latest upstream versions checked at **2026-09-28 02:24 UTC**.
-The pinned references reproduce that point in time. Gufo has since released
-v0.39.0, which is exactly the revision the source build pins, so the `gufo`
-profile now uses the official `ghcr.io/gufo-org/toolboxes` runtime image; the
-`gufo-build` profile keeps the source- and recipe-pinned alternative.
+The pinned references reproduce that point in time. Gufo v0.39.0 was exactly
+the revision the source build pins; the newer v0.40.0 (2026-12-04) adds the
+DFlash2 drafter for Flash-Next and Qwen4 35B-A3B support, so the `gufo`
+profile now runs the official `ghcr.io/gufo-org/toolboxes` image at `0.40.0`
+with `--speculative dflash2` - upstream's recommended mode, +5% greedy and
++11% sampled decode over MTP for one user and +10-22% at 4-8 users - while
+the `gufo-build` profile keeps the frozen source revision and the measured
+MTP-4 configuration.
 
 ## Files
 
 - `docker-compose.yml`: services selectable by profile (`gufo`,
-  `gufo-build`, `halogen`, plus the one-shot `download` profile).
+  `gufo-build`, `halogen`, plus the one-shot `download-gufo`,
+  `download-dflash2` and `download-halogen` profiles).
 - `example.env`: local paths and numeric device-group IDs.
 - `build-gufo/`: source- and recipe-pinned Gufo build (Dockerfile,
   `openh264.spec` and `build-gufo.sh`, an alternative to
@@ -58,8 +63,10 @@ profile now uses the official `ghcr.io/gufo-org/toolboxes` runtime image; the
   `download-halogen` profiles.
 - `gufo_Qwen3.8-Flash-Next_Q4_K_XL/`, `gufo_Qwen4-35B-A3B_Q4_K_XL/`,
   `gufo_Qwen4-35B-A3B_Q6_K_XL/`: standalone Gufo-runtime-only projects,
-  one per model and quant, each with exactly two profiles - `download`
-  (one-shot fetch) and `serve`. The runtime image tag comes from
+  one per model and quant. Each has a one-shot `download` profile and a
+  `serve` profile; the Flash-Next project additionally has
+  `download-dflash2` (the DFlash2 drafter) and `serve-mtp` (the measured
+  MTP-4 configuration). The runtime image tag comes from
   `GUFO_RUNTIME_VERSION` and nothing is built inside them.
 - [`tuned/strix-halo-performance/tuned.conf`](tuned/strix-halo-performance/tuned.conf): the host's TuneD profile.
 
@@ -74,13 +81,18 @@ Qwen3.8-Flash-Next-GGUF/
 │   ├── Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf
 │   ├── Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf
 │   └── Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf
+├── DFlash2/
+│   └── Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
 ├── MTP/
 │   └── mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
 └── mmproj-BF16.gguf
 ```
 
 Source: [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/38bb39ee97821de2c9009abb7e93950eec396e66),
-revision `f5d175de2cf7f720d45d6064019a81fcf056e986`.
+revision `f5d175de2cf7f720d45d6064019a81fcf056e986`. The DFlash2 drafter
+comes from [`incoai/Qwen3.8-Flash-Next-DFlash2-GGUF`](https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2-GGUF),
+revision `4f5a39be8f0a9e9a573ac9824251830a8f4096d9`; the `gufo` profile
+drafts with it, the `gufo-build` profile drafts with the MTP head.
 
 Set `HALOGEN_MODELS_DIR` to the directory the halogen service mounts at
 `/models`. It must contain the checkpoint whose name `HALOGEN_CHECKPOINT`
@@ -100,6 +112,11 @@ hf download unsloth/Qwen3.8-Flash-Next-GGUF \
   --include 'mmproj-BF16.gguf' 'MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf' 'UD-Q4_K_XL/*' \
   --local-dir /srv/models/Qwen3.8-Flash-Next-GGUF
 
+hf download incoai/Qwen3.8-Flash-Next-DFlash2-GGUF \
+  --revision 4f5a39be8f0a9e9a573ac9824251830a8f4096d9 \
+  --include 'Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf' \
+  --local-dir /srv/models/Qwen3.8-Flash-Next-GGUF/DFlash2
+
 hf download peonist-ai/halogen-qwen3.8-flash-next \
   --revision 6bee31c0d22ce405b86f51aec741f08c0be923c8 \
   --include 'qwen38-flash-next-mtp.hgn' 'qwen38-flash-next-vision.hgn' 'tokenizer/*' \
@@ -113,6 +130,9 @@ profile:
 ```bash
 # Gufo GGUF shards, MTP head and vision sidecar, into MODELS_DIR:
 docker compose --profile download-gufo up --build
+
+# DFlash2 drafter (~0.3 GB) for the gufo service, into MODELS_DIR/DFlash2:
+docker compose --profile download-dflash2 up
 
 # halogen MTP head, vision tower and tokenizer, into HALOGEN_MODELS_DIR:
 docker compose --profile download-halogen up --build
@@ -176,6 +196,7 @@ stat -c %g /dev/kfd
 stat -c %g /dev/dri/renderD128
 
 docker compose --profile gufo pull           # official Gufo runtime image
+docker compose --profile download-dflash2 up # one-time drafter fetch (see Model directories)
 docker compose --profile gufo-build build gufo-build   # or: bash build-gufo/build-gufo.sh
 docker compose --profile halogen pull
 docker compose --profile gufo --profile gufo-build --profile halogen config --quiet
@@ -281,10 +302,12 @@ prefill throughput or thermally steady-state behavior.
 ## Image identity
 
 - Gufo official runtime image (default `gufo` profile):
-  `ghcr.io/gufo-org/toolboxes/gufo-runtime:0.39.0`. Its OCI label
-  `org.gufo.engine.revision` records revision
-  `ca42c1761cc900cd823961e58d9c02ee9bf86133` — the exact commit the source
-  build pins, so both Gufo profiles run the same engine revision.
+  `ghcr.io/gufo-org/toolboxes/gufo-runtime:0.40.0` (released 2026-12-04,
+  the first build with the DFlash2 drafter and Qwen4 35B-A3B support). It
+  is one engine revision ahead of the frozen source build; only the
+  `gufo-build` profile still reproduces revision
+  `ca42c1761cc900cd823961e58d9c02ee9bf86133` with the measured MTP-4
+  serve flags.
 - Gufo source-built image observed locally (gufo-build profile):
   `sha256:ca42c1761cc900cd823961e58d9c02ee9bf86133`.
   This is a local image ID, not a public download. `docker compose --profile

@@ -1,9 +1,10 @@
 # Runtime settings used for the September 28, 2026 single-task comparison.
-# Select one profile: docker compose --profile gufo up -d        (official Gufo image)
-#                 or docker compose --profile gufo-build up -d   (source-built Gufo)
+# Select one profile: docker compose --profile gufo up -d        (official Gufo image, DFlash2)
+#                 or docker compose --profile gufo-build up -d   (source-built Gufo, measured MTP)
 #                 or docker compose --profile halogen up -d
 # Model downloads are one-shot, one profile per tree:
 #   docker compose --profile download-gufo up --build
+#   docker compose --profile download-dflash2 up
 #   docker compose --profile download-halogen up --build
 name: flash-next-comparison
 
@@ -31,9 +32,12 @@ x-runtime: &runtime
   restart: unless-stopped
   stop_grace_period: 120s
 
-# Identical serve configuration for both Gufo images, so the profiles only
-# differ in which engine build answers on the API port.
-x-gufo-serve: &gufo-serve
+# The two Gufo profiles now intentionally run different speculation modes.
+# gufo builds on the released 0.40.0 engine and the DFlash2 drafter upstream
+# recommends for Flash-Next; gufo-build stays frozen at the ca42c17 revision
+# of the September comparison, which predates DFlash2 and drafts with the
+# MTP head at the tuned ceiling of 4. Every other flag is identical.
+x-gufo-serve-dflash2: &gufo-serve-dflash2
   - gufo
   - serve
   - --host
@@ -73,6 +77,48 @@ x-gufo-serve: &gufo-serve
   - "20"
   - --max-pending
   - "4"
+  # incoai's DFlash2 draft model (~0.3 GB, fetched by the download-dflash2
+  # profile): seven-token draft blocks, prefix-only verification. Over MTP
+  # on Strix Halo (gufo #1550): +5% greedy, +11% sampled, +10-22% at 4-8
+  # users; greedy output stays byte-identical to AR. No --draft-tokens:
+  # DFlash2 always drafts the full block. Needs runtime >= 0.40.0.
+  - --speculative
+  - dflash2
+  - --dflash-model
+  - /models/DFlash2/Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
+
+x-gufo-serve-mtp: &gufo-serve-mtp
+  - gufo
+  - serve
+  - --host
+  - 0.0.0.0
+  - --port
+  - "18080"
+  - --sessions
+  - "3"
+  - --max-request-bytes
+  - "33554432"
+  - llm
+  - --model
+  - /models/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf
+  - --mmproj
+  - /models/mmproj-BF16.gguf
+  - --served-model-name
+  - qwen3.8-flash-next
+  - --context
+  - "262144"
+  - --max-tokens
+  - "262144"
+  - --think
+  - "on"
+  - --temperature
+  - "1.0"
+  - --top-p
+  - "0.95"
+  - --top-k
+  - "20"
+  - --max-pending
+  - "4"
   - --speculative
   - mtp
   - --mtp-model
@@ -93,12 +139,14 @@ services:
   gufo:
     <<: *runtime
     profiles: [gufo]
-    # Official Gufo runtime image from gufo-org/toolboxes. The 0.39.0 tag is
-    # built from revision ca42c1761cc900cd823961e58d9c02ee9bf86133, the exact
-    # commit the source build pins (OCI label org.gufo.engine.revision).
+    # Official Gufo runtime image from gufo-org/toolboxes. The 0.40.0 tag
+    # (2026-12-04) adds the DFlash2 drafter for Flash-Next and Qwen4 35B-A3B
+    # support; it is the first release whose serve command uses DFlash2 here.
+    # The frozen comparison revision ca42c1761cc900cd823961e58d9c02ee9bf86133
+    # was the 0.39.0 engine and stays that way in the gufo-build profile.
     # The image is amd64-only and carries a fixed gufo account, so keep
     # HOST_UID/HOST_GID at 1000:1000 (rootless Podman: see README).
-    image: ghcr.io/gufo-org/toolboxes/gufo-runtime:0.39.0
+    image: ghcr.io/gufo-org/toolboxes/gufo-runtime:0.40.0
     platform: linux/amd64
     ports:
       - "0.0.0.0:${API_PORT:-18080}:18080"
@@ -109,12 +157,14 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    command: *gufo-serve
+    command: *gufo-serve-dflash2
 
   gufo-build:
     <<: *runtime
     profiles: [gufo-build]
-    # Local source build, not a publicly pullable image.
+    # Local source build, not a publicly pullable image. The pinned ca42c1
+    # revision predates DFlash2, so this profile keeps the measured MTP-4
+    # serve configuration - the frozen reference for the gufo profile.
     # Build with: docker compose --profile gufo-build build gufo-build
     # (or run build-gufo/build-gufo.sh, which produces the same tag).
     image: gufo-local:ca42c1-rocm102
@@ -136,7 +186,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    command: *gufo-serve
+    command: *gufo-serve-mtp
 
   halogen:
     <<: *runtime
@@ -182,7 +232,8 @@ services:
     profiles: [download-gufo]
     # Fills the Gufo GGUF tree (the modes the gufo services mount read-only)
     # at the revision pinned in the README, including the mmproj-BF16.gguf
-    # vision sidecar the --mmproj option above points at.
+    # vision sidecar the --mmproj option above points at and the MTP head
+    # the frozen gufo-build profile drafts with.
     volumes:
       - type: bind
         source: "${MODELS_DIR:?Set MODELS_DIR}"
@@ -195,6 +246,35 @@ services:
       HF_INCLUDE: mmproj-BF16.gguf MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf UD-Q4_K_XL/*
       HF_TOKEN: ${HF_TOKEN:-}
       TARGET_DIR: /data
+      HOME: /tmp
+
+  download-dflash2:
+    <<: *downloader
+    profiles: [download-dflash2]
+    # The DFlash2 drafter lives in incoai's repository, not unsloth's, so it
+    # gets its own one-shot service. The mkdir keeps TARGET_DIR inside the
+    # mounted tree: the fetcher refuses a destination that does not exist.
+    entrypoint:
+      - /bin/sh
+    command:
+      - -euc
+      - |
+        mkdir -p "$${TARGET_DIR?}"
+        exec /usr/local/bin/fetch-models.sh
+    volumes:
+      - type: bind
+        source: "${MODELS_DIR:?Set MODELS_DIR}"
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      HF_REPO: incoai/Qwen3.8-Flash-Next-DFlash2-GGUF
+      HF_REVISION: 4f5a39be8f0a9e9a573ac9824251830a8f4096d9
+      # The drafter quant Gufo's model page installs with gufo model install.
+      # The repository also ships BF16/Q5_K_M/Q6_K/Q8_0 variants.
+      HF_INCLUDE: Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
+      HF_TOKEN: ${HF_TOKEN:-}
+      TARGET_DIR: /data/DFlash2
       HOME: /tmp
 
   download-halogen:
